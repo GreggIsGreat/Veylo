@@ -14,7 +14,7 @@ import {
   SafeAreaView,
   Linking,
 } from 'react-native';
-import { API_BASE } from '../constants/api';
+import { API_BASE } from './constants/api';
 
 const NUM_COLUMNS = 4;
 
