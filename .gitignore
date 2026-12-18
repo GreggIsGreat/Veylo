@@ -28,6 +28,9 @@ yarn-error.*
 
 # macOS
 .DS_Store
+
+# Local TikTok browser session profile
+server/.tiktok-profile/
 *.pem
 
 # local env files

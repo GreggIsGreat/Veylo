@@ -13,6 +13,8 @@ import {
   StatusBar,
   SafeAreaView,
   Linking,
+  Keyboard,
+  TouchableWithoutFeedback,
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import * as MediaLibrary from 'expo-media-library';
@@ -44,6 +46,7 @@ export default function HomeScreen() {
   // ─── Step 1: Find the TikTok video ───────────────────────────────────────────
   const handleSearch = useCallback(async () => {
     if (!url.trim()) return;
+    Keyboard.dismiss();
     setLoading(true);
     setVideoInfo(null);
     setStickers([]);
@@ -248,8 +251,9 @@ export default function HomeScreen() {
   }, [selected, handleStickerPress, handleStickerLongPress]);
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0f0f12" />
+    <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+      <SafeAreaView style={styles.container}>
+        <StatusBar barStyle="light-content" backgroundColor="#0f0f12" />
 
       {/* ── Header ── */}
       <View style={styles.header}>
@@ -373,6 +377,8 @@ export default function HomeScreen() {
           renderItem={renderSticker}
           contentContainerStyle={styles.grid}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         />
       )}
 
@@ -424,7 +430,8 @@ export default function HomeScreen() {
           </View>
         </TouchableOpacity>
       </Modal>
-    </SafeAreaView>
+      </SafeAreaView>
+    </TouchableWithoutFeedback>
   );
 }
 

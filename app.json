@@ -28,7 +28,8 @@
           "savePhotosPermission": "Allow Veylo to save stickers and GIFs to your gallery.",
           "isAccessMediaLocationEnabled": false
         }
-      ]
+      ],
+      "expo-status-bar"
     ]
   }
 }
