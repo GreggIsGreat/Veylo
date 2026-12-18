@@ -19,6 +19,16 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow Veylo to access your photos.",
+          "savePhotosPermission": "Allow Veylo to save stickers and GIFs to your gallery.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ]
+    ]
   }
 }

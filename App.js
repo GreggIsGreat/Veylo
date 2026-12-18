@@ -14,14 +14,27 @@ import {
   SafeAreaView,
   Linking,
 } from 'react-native';
+import { File, Paths } from 'expo-file-system';
+import * as MediaLibrary from 'expo-media-library';
 import { API_BASE } from './constants/api';
 
 const NUM_COLUMNS = 4;
+
+const getStickerUrl = (sticker) =>
+  sticker.url.startsWith('http') ? sticker.url : `${API_BASE}${sticker.url}`;
+
+const getFileExtension = (uri) => {
+  const clean = uri.split('?')[0];
+  const match = clean.match(/\.([a-zA-Z0-9]{2,5})$/);
+  return match ? match[1].toLowerCase() : 'gif';
+};
 
 export default function HomeScreen() {
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState({ current: 0, total: 0 });
   const [videoInfo, setVideoInfo] = useState(null);   // { thumbnail, videoTitle }
   const [stickers, setStickers] = useState([]);
   const [selected, setSelected] = useState(new Set());
@@ -103,9 +116,99 @@ export default function HomeScreen() {
     setSelected(new Set([sticker.id]));
   }, []);
 
+  // ─── Gallery download ────────────────────────────────────────────────────────
+  const saveStickersToGallery = useCallback(async (items) => {
+    if (!items || items.length === 0 || downloading) return;
+
+    const { granted } = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
+    if (!granted) {
+      Alert.alert(
+        'Permission required',
+        'Please allow gallery access in your device settings to save stickers and GIFs.'
+      );
+      return;
+    }
+
+    setDownloading(true);
+    setDownloadProgress({ current: 0, total: items.length });
+
+    let savedCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const sticker = items[i];
+      const remoteUrl = getStickerUrl(sticker);
+      const ext = getFileExtension(remoteUrl);
+      const safeId = String(sticker.id || i).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const destination = new File(Paths.cache, `veylo_${safeId}.${ext}`);
+
+      let downloadedFile = null;
+      try {
+        downloadedFile = await File.downloadFileAsync(remoteUrl, destination, {
+          idempotent: true,
+        });
+        await MediaLibrary.Asset.create(downloadedFile.uri);
+        savedCount += 1;
+      } catch {
+        failedCount += 1;
+      } finally {
+        if (downloadedFile) {
+          try {
+            downloadedFile.delete();
+          } catch {
+            // Ignore cache cleanup errors
+          }
+        }
+        setDownloadProgress({ current: i + 1, total: items.length });
+      }
+    }
+
+    setDownloading(false);
+    setDownloadProgress({ current: 0, total: 0 });
+
+    if (failedCount === 0) {
+      Alert.alert(
+        'Saved to Gallery',
+        `Saved ${savedCount} ${savedCount === 1 ? 'item' : 'items'} to your phone gallery.`
+      );
+    } else if (savedCount > 0) {
+      Alert.alert(
+        'Partially Saved',
+        `Saved ${savedCount} of ${items.length} items (${failedCount} failed).`
+      );
+    } else {
+      Alert.alert('Download Failed', 'Could not save the selected items to your gallery.');
+    }
+  }, [downloading]);
+
+  const handleDownloadAll = useCallback(() => {
+    saveStickersToGallery(stickers);
+  }, [stickers, saveStickersToGallery]);
+
+  const handleDownloadSelected = useCallback(async () => {
+    if (selected.size === 0) return;
+    const chosen = stickers.filter((s) => selected.has(s.id));
+    await saveStickersToGallery(chosen);
+    setSelectMode(false);
+    setSelected(new Set());
+  }, [selected, stickers, saveStickersToGallery]);
+
+  const handleDownloadSingle = useCallback(async (sticker) => {
+    setModalSticker(null);
+    await saveStickersToGallery([sticker]);
+  }, [saveStickersToGallery]);
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (selected.size === stickers.length) {
+      setSelected(new Set());
+    } else {
+      setSelected(new Set(stickers.map((s) => s.id)));
+    }
+  }, [selected.size, stickers]);
+
   // ─── WhatsApp share ──────────────────────────────────────────────────────────
   const shareToWhatsApp = useCallback((sticker) => {
-    const stickerUrl = `${API_BASE}${sticker.url}`;
+    const stickerUrl = getStickerUrl(sticker);
     const waUrl = `whatsapp://send?text=${encodeURIComponent(stickerUrl)}`;
     Linking.openURL(waUrl).catch(() => {
       Alert.alert('WhatsApp not found', 'Please install WhatsApp to share stickers.');
@@ -116,7 +219,7 @@ export default function HomeScreen() {
   const handleBatchWhatsApp = useCallback(() => {
     if (selected.size === 0) return;
     const chosen = stickers.filter((s) => selected.has(s.id));
-    const urls = chosen.map((s) => `${API_BASE}${s.url}`).join('\n');
+    const urls = chosen.map((s) => getStickerUrl(s)).join('\n');
     Linking.openURL(`whatsapp://send?text=${encodeURIComponent(urls)}`).catch(() => {
       Alert.alert('WhatsApp not found', 'Please install WhatsApp to share stickers.');
     });
@@ -135,7 +238,7 @@ export default function HomeScreen() {
         activeOpacity={0.75}
       >
         <Image
-          source={{ uri: `${API_BASE}${item.url}` }}
+          source={{ uri: getStickerUrl(item) }}
           style={styles.stickerImage}
           resizeMode="contain"
         />
@@ -192,16 +295,72 @@ export default function HomeScreen() {
         </View>
       )}
 
+      {/* ── Gallery Action Bar (Download All / Select) ── */}
+      {stickers.length > 0 && !selectMode && (
+        <View style={styles.actionBar}>
+          <Text style={styles.actionCount}>{stickers.length} items</Text>
+          <View style={styles.actionButtons}>
+            <TouchableOpacity
+              onPress={() => setSelectMode(true)}
+              style={styles.selectToggleBtn}
+              disabled={downloading}
+            >
+              <Text style={styles.selectToggleText}>Select</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleDownloadAll}
+              style={styles.downloadAllBtn}
+              disabled={downloading}
+            >
+              {downloading ? (
+                <Text style={styles.downloadAllText}>
+                  Saving {downloadProgress.current}/{downloadProgress.total}...
+                </Text>
+              ) : (
+                <Text style={styles.downloadAllText}>Download All</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       {/* ── Select Mode Bar ── */}
       {selectMode && (
         <View style={styles.selectBar}>
-          <Text style={styles.selectCount}>{selected.size} selected</Text>
-          <TouchableOpacity onPress={handleBatchWhatsApp} style={styles.selectActionBtn}>
-            <Text style={styles.selectActionText}>Add to WhatsApp</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => { setSelectMode(false); setSelected(new Set()); }}>
-            <Text style={styles.selectCancelText}>Cancel</Text>
-          </TouchableOpacity>
+          <View style={styles.selectLeft}>
+            <Text style={styles.selectCount}>{selected.size} selected</Text>
+            <TouchableOpacity onPress={handleToggleSelectAll} disabled={downloading}>
+              <Text style={styles.selectAllLink}>
+                {selected.size === stickers.length ? 'Clear' : 'All'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.selectActions}>
+            <TouchableOpacity
+              onPress={handleDownloadSelected}
+              style={[styles.selectSaveBtn, selected.size === 0 && styles.btnDisabled]}
+              disabled={downloading || selected.size === 0}
+            >
+              <Text style={styles.selectActionText}>
+                {downloading
+                  ? `${downloadProgress.current}/${downloadProgress.total}`
+                  : 'Save'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleBatchWhatsApp}
+              style={[styles.selectActionBtn, selected.size === 0 && styles.btnDisabled]}
+              disabled={downloading || selected.size === 0}
+            >
+              <Text style={styles.selectActionText}>WhatsApp</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => { setSelectMode(false); setSelected(new Set()); }}
+              disabled={downloading}
+            >
+              <Text style={styles.selectCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
 
@@ -241,7 +400,7 @@ export default function HomeScreen() {
           <View style={styles.modalCard}>
             {modalSticker && (
               <Image
-                source={{ uri: `${API_BASE}${modalSticker.url}` }}
+                source={{ uri: getStickerUrl(modalSticker) }}
                 style={styles.modalPreview}
                 resizeMode="contain"
               />
@@ -249,6 +408,13 @@ export default function HomeScreen() {
             {modalSticker?.commentText ? (
               <Text style={styles.modalCaption}>"{modalSticker.commentText}"</Text>
             ) : null}
+            <TouchableOpacity
+              style={styles.modalSaveBtn}
+              onPress={() => handleDownloadSingle(modalSticker)}
+              disabled={downloading}
+            >
+              <Text style={styles.modalBtnText}>Save to Gallery</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={styles.modalBtn} onPress={() => shareToWhatsApp(modalSticker)}>
               <Text style={styles.modalBtnText}>➕ Add to WhatsApp</Text>
             </TouchableOpacity>
@@ -322,16 +488,39 @@ const styles = StyleSheet.create({
   },
   getBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
 
+  // Action bar
+  actionBar: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    backgroundColor: '#18181f', paddingHorizontal: 14, paddingVertical: 10,
+    marginHorizontal: 14, marginBottom: 8, borderRadius: 10,
+    borderWidth: 1, borderColor: '#2a2a36',
+  },
+  actionCount: { color: '#aaa', fontSize: 13, fontWeight: '600' },
+  actionButtons: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  selectToggleBtn: {
+    backgroundColor: '#2a2a36', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7,
+  },
+  selectToggleText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+  downloadAllBtn: {
+    backgroundColor: '#fe2c55', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7,
+  },
+  downloadAllText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+
   // Select bar
   selectBar: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: '#1c1c24', paddingHorizontal: 16, paddingVertical: 10,
-    borderBottomWidth: 1, borderColor: '#2a2a36',
+    backgroundColor: '#1c1c24', paddingHorizontal: 14, paddingVertical: 10,
+    borderBottomWidth: 1, borderColor: '#2a2a36', marginBottom: 6,
   },
+  selectLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   selectCount: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  selectAllLink: { color: '#fe2c55', fontWeight: '700', fontSize: 13 },
+  selectActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  selectSaveBtn: { backgroundColor: '#fe2c55', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6 },
   selectActionBtn: { backgroundColor: '#25d366', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6 },
   selectActionText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   selectCancelText: { color: '#888', fontSize: 13 },
+  btnDisabled: { opacity: 0.45 },
 
   // Grid
   grid: { paddingHorizontal: 10, paddingBottom: 20 },
@@ -372,6 +561,10 @@ const styles = StyleSheet.create({
   },
   modalPreview: { width: 180, height: 180 },
   modalCaption: { color: '#aaa', fontSize: 12, textAlign: 'center', fontStyle: 'italic' },
+  modalSaveBtn: {
+    backgroundColor: '#fe2c55', borderRadius: 10,
+    paddingVertical: 12, paddingHorizontal: 24, width: '100%', alignItems: 'center',
+  },
   modalBtn: {
     backgroundColor: '#25d366', borderRadius: 10,
     paddingVertical: 12, paddingHorizontal: 24, width: '100%', alignItems: 'center',
